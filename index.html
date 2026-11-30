@@ -53,6 +53,14 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--tx);min-h
 .day-btn.active .dn{color:var(--ord)}.day-btn.active .dl{color:var(--or)}
 .day-btn.rest{opacity:.4;cursor:default}
 .day-btn.today::after{content:'';position:absolute;bottom:3px;width:4px;height:4px;border-radius:50%;background:var(--or)}
+.day-btn.logged-weight{border-color:var(--gr);background:var(--grl)}
+.day-btn.logged-weight .dn{color:var(--grd)}
+.day-btn.logged-hotworx{border-color:var(--am);background:var(--aml)}
+.day-btn.logged-hotworx .dn{color:#633806}
+.day-btn.logged-sub{border-color:var(--bl);background:var(--bll)}
+.day-btn.logged-sub .dn{color:var(--bld)}
+.day-btn.logged-skip{opacity:.55}
+.day-btn.logged-skip .dn{color:var(--tx3);text-decoration:line-through}
 .dprog{margin-bottom:12px}
 .dprog-row{display:flex;align-items:center;justify-content:space-between;margin-bottom:4px}
 .dprog-title{font-size:15px;font-weight:600;color:var(--tx);letter-spacing:-.2px}
@@ -503,23 +511,44 @@ function checkPhaseTransition(){
 }
 
 // ─── WEEKLY COMPLIANCE / AUTO-REPEAT ──────────────────────────────────────
-// If 2+ scheduled workouts are missed in a real calendar week, the phase clock doesn't
-// advance — programStartDate is pushed forward by 7 days so next week repeats the same
-// build week. This only shifts phase/rep/weight suggestions; it never touches logged
-// history, SESSLOG, or the workout queue.
+// Literal Monday–Sunday calendar weeks (not a rolling window). All 4 weight workouts
+// (Upper A/Lower A/Upper B/Lower B) must be logged in that real week for the phase clock to
+// advance; missing even 1 means programStartDate is pushed forward 7 days so next week
+// repeats the same build week. Hotworx/run/stretch subs do NOT count toward this — they only
+// count toward the separate "2 alternate workouts" weekly goal (see countAltActivitiesInWeek),
+// which is informational only and never blocks advancement. This only shifts phase/rep/weight
+// suggestions; it never touches logged history, SESSLOG, or the rotation pointer.
+// Legacy helpers kept from the previous (rolling-window, 2+-missed) compliance model — no
+// longer called, preserved per project convention of not deleting existing functions.
 function getExpectedTrainingDays(){
-  return Object.values(PLAN).filter(d=>(d.exercises&&d.exercises.length>0)||d.hotworx).length;
+  return Object.keys(PLAN).length;
 }
 function countSessionsInRange(startStr,endStr){
   const dates=new Set(SESSLOG.filter(s=>s.date>=startStr&&s.date<endStr).map(s=>s.date));
   return dates.size;
 }
+function mondayOf(d){
+  const dt=new Date(d);dt.setHours(0,0,0,0);
+  const day=dt.getDay(); // 0=Sun..6=Sat
+  const diff=(day===0?-6:1-day);
+  dt.setDate(dt.getDate()+diff);
+  return dt;
+}
+function countWeightSessionsInWeek(startStr,endStr){
+  const dates=new Set(SESSLOG.filter(s=>s.date>=startStr&&s.date<endStr).map(s=>s.date));
+  return dates.size;
+}
+function countAltActivitiesInWeek(startStr,endStr){
+  const hw=HOTWORX.filter(h=>h.date>=startStr&&h.date<endStr).map(h=>h.date);
+  const sub=SUBLOG.filter(s=>s.date>=startStr&&s.date<endStr).map(s=>s.date);
+  return new Set([...hw,...sub]).size;
+}
 function checkWeeklyCompliance(){
   const msPerDay=24*60*60*1000;
   let evaluatedThrough=localStorage.getItem('dg_compliance_through');
-  evaluatedThrough=evaluatedThrough?new Date(evaluatedThrough):new Date(programStartDate);
+  evaluatedThrough=evaluatedThrough?new Date(evaluatedThrough):mondayOf(programStartDate);
   const today=new Date();
-  let weekStart=new Date(evaluatedThrough);
+  let weekStart=mondayOf(evaluatedThrough);
   let changed=false;
   let guard=0;
   while(true){
@@ -528,10 +557,8 @@ function checkWeeklyCompliance(){
     guard++;
     const startStr=weekStart.toISOString().split('T')[0];
     const endStr=weekEnd.toISOString().split('T')[0];
-    const expected=getExpectedTrainingDays();
-    const completed=countSessionsInRange(startStr,endStr);
-    const missed=Math.max(0,expected-completed);
-    if(missed>=2){
+    const completed=countWeightSessionsInWeek(startStr,endStr);
+    if(completed<4){
       programStartDate=new Date(programStartDate.getTime()+7*msPerDay);
       try{localStorage.setItem('dg_start',programStartDate.toISOString().split('T')[0]);}catch(e){}
       try{localStorage.removeItem('dg_last_phase');}catch(e){}
@@ -565,6 +592,11 @@ const WARMUPS={
 // 4 lifting days + 2 Hotworx days + 1 rest day per week.
 // Upper A/B combine push+pull so each muscle group still gets 2x/week frequency in fewer sessions.
 // Lower A = squat-dominant, Lower B = hinge/unilateral-dominant.
+// PLAN is now the 4-stop WEIGHT ROTATION ONLY (Upper A → Lower A → Upper B → Lower B), keyed
+// 0-3 in that fixed rotation order. It is no longer tied to calendar weekdays — queueIdx (see
+// below) tracks "which of these 4 is next" independent of which day of the week it is.
+// Hotworx is intentionally NOT in PLAN: it's a fully separate, always-available action (see
+// HOTWORX_INFO / hotworxCardHtml) that never advances or is gated by this rotation.
 const PLAN={
   0:{name:'Upper A',tag:'Chest · Back · Shoulders · Arms',warmup:'upper',coreType:'push_light',coreRot:0,exercises:[
     {id:'bbp',name:'Bench press',sets:4,reps:'8–10',muscle:'Chest',w:135,barbell:true,
@@ -623,8 +655,7 @@ const PLAN={
      alt:'Leg Press Calf Raise (close stance)',altW:120,dumbbell:'DB Seated Calf Raise',dumbbellW:40,
      bwEx:'Seated calf raise (plate on knee)',bwSets:'3×20',bwNote:'Sit on chair, raise heels, add weight on knees if available'},
   ]},
-  2:{name:'Hotworx',tag:'Cycle · Yoga · Stretch',warmup:null,coreType:null,hotworx:true,exercises:[]},
-  3:{name:'Upper B',tag:'Chest · Back · Shoulders · Arms (variation)',warmup:'upper',coreType:'pull_light',coreRot:1,exercises:[
+  2:{name:'Upper B',tag:'Chest · Back · Shoulders · Arms (variation)',warmup:'upper',coreType:'pull_light',coreRot:1,exercises:[
     {id:'incbar',name:'Incline barbell press',sets:3,reps:'8–10',muscle:'Upper chest',w:115,barbell:true,
      alt:'Incline Machine Press',altW:90,dumbbell:'Incline DB Press',dumbbellW:50,
      bwEx:'Decline push-ups',bwSets:'3×15',bwNote:'Feet elevated on chair'},
@@ -657,7 +688,7 @@ const PLAN={
      alt:'Cable Preacher Curl',altW:40,dumbbell:'DB Curl',dumbbellW:35,
      bwEx:'Towel curl',bwSets:'3×12',bwNote:'Stand on towel, grip ends, curl up'},
   ]},
-  4:{name:'Lower B',tag:'Hamstrings · Glutes · Quads (unilateral)',warmup:'lower',coreType:'legs_heavy',coreRot:1,exercises:[
+  3:{name:'Lower B',tag:'Hamstrings · Glutes · Quads (unilateral)',warmup:'lower',coreType:'legs_heavy',coreRot:1,exercises:[
     {id:'dl',name:'Deadlift',sets:4,reps:'6–8',muscle:'Posterior chain',w:185,barbell:true,
      alt:'Trap Bar Deadlift',altW:185,dumbbell:'DB RDL',dumbbellW:50,
      bwEx:'Superman holds',bwSets:'4×30s',bwNote:'Lie face down, lift arms + legs'},
@@ -681,9 +712,10 @@ const PLAN={
      alt:'Cable Good Morning',altW:40,dumbbell:'DB Good Morning',dumbbellW:30,
      bwEx:'Hip hinge hold',bwSets:'3×20s',bwNote:'Hands behind head, hinge at hips, keep back flat — stop if any lower back discomfort'},
   ]},
-  5:{name:'Hotworx',tag:'Cycle · Yoga · Stretch',warmup:null,coreType:null,hotworx:true,exercises:[]},
-  6:{name:'Rest',tag:'Light walk · Stretch · Foam roll',exercises:[]},
 };
+// Hotworx — fully separate from the weight rotation above. Always tappable as its own quick
+// action (see renderQueueNav), never tied to a PLAN index, never advances or is blocked by queueIdx.
+const HOTWORX_INFO={name:'Hotworx',tag:'Cycle · Yoga · Stretch'};
 
 const CORE_ROTATIONS={
   push_light:[
@@ -712,13 +744,30 @@ let optionalActive={};
 let SESSLOG=[];
 // RECOV: daily sauna / cold plunge log, one entry per date ({date, sauna, cold}).
 let RECOV=[];
-// HOTWORX: one entry per Hotworx day logged ({date, dayIdx, cycle, yoga, stretch}).
+// HOTWORX: one entry per Hotworx day logged ({date, dayIdx:'HW', cycle, yoga, stretch}).
 let HOTWORX=[];
-// Workout queue — decoupled from the actual calendar day so missing days doesn't create rigid "missed" pressure.
-// queueIdx tracks "next workout in the rotation" and only advances when a session is saved (or manually nudged).
+// SUBLOG: lightweight "skipped weights, did running/stretching" substitute-activity log —
+// one entry per {date, kind:'run'|'stretch'}. Counts toward the weekly "2 alternate workouts"
+// goal alongside Hotworx, same as the user asked ("running/stretching count too").
+let SUBLOG=[];
+// SKIPLOG: explicit "skip" taps, one entry per {date}. Purely informational for the day-row log —
+// never blocks or cascades anything.
+let SKIPLOG=[];
+// Weight rotation pointer — decoupled from the actual calendar day entirely. Cycles ONLY
+// through the 4 weight workouts (PLAN 0-3: Upper A → Lower A → Upper B → Lower B) and only
+// advances when an actual weight workout is logged via saveSession(). Logging Hotworx, a
+// run/stretch sub, or a skip all leave it untouched, per the user's explicit answer.
 let queueIdx=parseInt(localStorage.getItem('dg_queueIdx'));
-if(isNaN(queueIdx))queueIdx=todayI;
+if(isNaN(queueIdx)||queueIdx<0||queueIdx>3)queueIdx=0;
 let selDay=queueIdx,equipMode='full',perExEquip={},saveTimer=null;
+// activeView controls what the workout-area shows: null = the neutral "pick an action" state
+// (default), 'weight' = the selected PLAN[selDay] weight workout, 'hotworx' = the Hotworx card.
+let activeView=null;
+// targetDate — which calendar date the quick actions (start workout / Hotworx / ran / stretched /
+// skip) log against. Defaults to today; tapping a day cell in the week-log row re-targets it,
+// so a missed day can be logged retroactively without any rigid reschedule flow.
+function todayStr(){return new Date().toISOString().split('T')[0];}
+let targetDate=todayStr();
 let programStartDate=new Date(localStorage.getItem('dg_start')||(()=>{const d=new Date().toISOString().split('T')[0];localStorage.setItem('dg_start',d);return d;})());
 
 // SUPABASE
@@ -728,8 +777,8 @@ async function loadData(){
   try{
     const loc=JSON.parse(localStorage.getItem('dg_backup')||'{}');
     if(loc.W){W=loc.W||{};H=loc.H||{};CH=loc.CH||[];MEAS=loc.MEAS||[];PROT=loc.PROT||[];SLEEP=loc.SLEEP||[];WATER=loc.WATER||{};nextWeekIncrease=loc.nextWeekIncrease||{};}
-    if(loc.queueIdx!==undefined){queueIdx=loc.queueIdx;selDay=queueIdx;}
-    SESSLOG=loc.SESSLOG||[];RECOV=loc.RECOV||[];HOTWORX=loc.HOTWORX||[];
+    if(loc.queueIdx!==undefined){queueIdx=loc.queueIdx;if(isNaN(queueIdx)||queueIdx<0||queueIdx>3)queueIdx=0;selDay=queueIdx;}
+    SESSLOG=loc.SESSLOG||[];RECOV=loc.RECOV||[];HOTWORX=loc.HOTWORX||[];SUBLOG=loc.SUBLOG||[];SKIPLOG=loc.SKIPLOG||[];
   }catch(e2){}
   seedDefaults();
   applyPendingIncreases();
@@ -752,8 +801,8 @@ async function loadData(){
       W=d.W||{};H=d.H||{};CH=d.CH||[];MEAS=d.MEAS||[];PROT=d.PROT||[];
       SLEEP=d.SLEEP||[];WATER=d.WATER||{};
       nextWeekIncrease=d.nextWeekIncrease||{};
-      if(d.queueIdx!==undefined){queueIdx=d.queueIdx;selDay=queueIdx;}
-      SESSLOG=d.SESSLOG||[];RECOV=d.RECOV||[];HOTWORX=d.HOTWORX||[];
+      if(d.queueIdx!==undefined){queueIdx=d.queueIdx;if(isNaN(queueIdx)||queueIdx<0||queueIdx>3)queueIdx=0;selDay=queueIdx;}
+      SESSLOG=d.SESSLOG||[];RECOV=d.RECOV||[];HOTWORX=d.HOTWORX||[];SUBLOG=d.SUBLOG||[];SKIPLOG=d.SKIPLOG||[];
       seedDefaults();applyPendingIncreases();
       checkWeeklyCompliance();
       renderAll();setSS('ok','synced');
@@ -789,7 +838,7 @@ function applyPendingIncreases(){
 
 async function persist(){
   setSS('saving','saving...');
-  const payload={W,H,CH,MEAS,PROT,SLEEP,WATER,nextWeekIncrease,queueIdx,SESSLOG,RECOV,HOTWORX};
+  const payload={W,H,CH,MEAS,PROT,SLEEP,WATER,nextWeekIncrease,queueIdx,SESSLOG,RECOV,HOTWORX,SUBLOG,SKIPLOG};
   // Always save locally first — instant and never fails
   try{localStorage.setItem('dg_backup',JSON.stringify(payload));}catch(e){}
   // Then push to Supabase with timeout
@@ -869,24 +918,69 @@ function persistQueueIdx(){
   schedPersist();
 }
 function advanceQueue(){
-  queueIdx=(queueIdx+1)%7;persistQueueIdx();selDay=queueIdx;
+  queueIdx=(queueIdx+1)%4;persistQueueIdx();selDay=queueIdx;
   renderDays();renderQueueNav();renderWorkout();
 }
 function rewindQueue(){
-  queueIdx=(queueIdx+6)%7;persistQueueIdx();selDay=queueIdx;
+  queueIdx=(queueIdx+3)%4;persistQueueIdx();selDay=queueIdx;
   renderDays();renderQueueNav();renderWorkout();
 }
+// The fluid-scheduling hub: shows weekly progress (4 weight workouts required to advance,
+// 2 alternate workouts as a goal), the next workout up in the rotation, and the 5 one-tap
+// quick actions (start workout / Hotworx / ran / stretched / skip). All logging actions
+// target `targetDate`, which defaults to today and is changed by tapping a day in the
+// week-log row below (renderDays), so a missed day can be logged retroactively.
 function renderQueueNav(){
   const el=document.getElementById('queue-nav');if(!el)return;
   const wk=PLAN[queueIdx];if(!wk)return;
-  el.innerHTML=`<div style="display:flex;align-items:center;gap:8px;background:var(--orl);border:1px solid var(--orm);border-radius:var(--rads);padding:9px 12px">
-    <button onclick="rewindQueue()" style="background:none;border:none;color:var(--or);font-size:18px;cursor:pointer;padding:0 4px;line-height:1;-webkit-tap-highlight-color:transparent">‹</button>
-    <div style="flex:1;min-width:0">
-      <div style="font-size:9px;font-weight:700;color:var(--or);text-transform:uppercase;letter-spacing:.05em">Up next in your rotation</div>
-      <div style="font-size:13px;font-weight:600;color:var(--ord);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${wk.name}${wk.exercises.length?' — '+wk.tag:''}</div>
+  const weekStart=mondayOf(new Date());
+  const weekEnd=new Date(weekStart.getTime()+7*24*60*60*1000);
+  const ws=weekStart.toISOString().split('T')[0],we=weekEnd.toISOString().split('T')[0];
+  const weightDone=countWeightSessionsInWeek(ws,we);
+  const altDone=countAltActivitiesInWeek(ws,we);
+  const isToday=targetDate===todayStr();
+  const dateLabel=isToday?'':new Date(targetDate+'T00:00:00').toLocaleDateString('en-US',{weekday:'long',month:'short',day:'numeric'});
+  el.innerHTML=`<div style="background:var(--orl);border:1px solid var(--orm);border-radius:var(--rads);padding:12px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:9px;flex-wrap:wrap;gap:4px">
+      <span style="font-size:9px;font-weight:700;color:var(--or);text-transform:uppercase;letter-spacing:.05em">This week (Mon–Sun)</span>
+      <span style="font-size:11px;color:var(--ord);font-weight:600">${weightDone}/4 weight · ${altDone}/2 alt</span>
     </div>
-    <button onclick="advanceQueue()" style="background:none;border:none;color:var(--or);font-size:18px;cursor:pointer;padding:0 4px;line-height:1;-webkit-tap-highlight-color:transparent">›</button>
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:9px">
+      <button onclick="rewindQueue()" style="background:none;border:none;color:var(--or);font-size:18px;cursor:pointer;padding:0 4px;line-height:1;-webkit-tap-highlight-color:transparent">‹</button>
+      <div style="flex:1;min-width:0">
+        <div style="font-size:9px;font-weight:700;color:var(--or);text-transform:uppercase;letter-spacing:.05em">Up next in your rotation</div>
+        <div style="font-size:14px;font-weight:600;color:var(--ord);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${wk.name} <span style="font-weight:400;font-size:11px;color:var(--tx2)">— ${wk.tag}</span></div>
+      </div>
+      <button onclick="advanceQueue()" style="background:none;border:none;color:var(--or);font-size:18px;cursor:pointer;padding:0 4px;line-height:1;-webkit-tap-highlight-color:transparent">›</button>
+    </div>
+    ${!isToday?`<div style="font-size:10px;color:var(--tx2);margin-bottom:8px">Logging for <strong>${dateLabel}</strong> — <a href="javascript:void(0)" onclick="targetDate=todayStr();renderDays();renderQueueNav()" style="color:var(--or)">back to today</a></div>`:''}
+    <div style="display:flex;flex-wrap:wrap;gap:6px">
+      <button class="peq-btn" onclick="activeView='weight';selDay=queueIdx;renderWorkout()">Start ${wk.name}</button>
+      <button class="peq-btn" onclick="activeView='hotworx';renderWorkout()">🔥 Do Hotworx</button>
+      <button class="peq-btn" onclick="logSub('run')">🏃 Ran</button>
+      <button class="peq-btn" onclick="logSub('stretch')">🤸 Stretched</button>
+      <button class="peq-btn" onclick="logSkip()">😔 Skip</button>
+    </div>
   </div>`;
+}
+// logSub/logSkip — the fast one-tap quick actions. No view change, no modal: they log
+// straight to targetDate and re-render the week-log row + hub. Running/stretching count
+// toward the weekly "2 alternate workouts" goal exactly like Hotworx (per user's answer).
+function logSub(kind){
+  SUBLOG=SUBLOG.filter(s=>!(s.date===targetDate&&s.kind===kind));
+  SUBLOG.push({date:targetDate,kind});
+  if(SUBLOG.length>200)SUBLOG=SUBLOG.slice(-200);
+  persist();
+  renderDays();renderQueueNav();
+  showTucker('proud',kind==='run'?'Nice run 🏃':'Nice stretch 🤸',"Logged as an alternate workout. Tucker approves of staying active even on an off day from the weights.","Keep going 💪","");
+}
+function logSkip(){
+  SKIPLOG=SKIPLOG.filter(s=>s.date!==targetDate);
+  SKIPLOG.push({date:targetDate});
+  if(SKIPLOG.length>200)SKIPLOG=SKIPLOG.slice(-200);
+  persist();
+  renderDays();renderQueueNav();
+  showTucker('sad','Really.','Tucker waited by the door. The weights got cold. No cascade, no guilt trip — just pick back up whenever you\'re ready.','Okay, Tucker','blue');
 }
 
 function updateWeekLabel(){
@@ -941,22 +1035,36 @@ function logSleep(val){
 }
 
 function renderDays(){
-  // Day buttons are now purely a picker for workout TYPE — always freely clickable, no
-  // "missed" gating or forced reschedule flow. The queue (see renderQueueNav) is what
-  // actually tracks "where you are"; this row is just calendar orientation + quick access.
+  // The Mon–Sun row is now a literal calendar-week LOG, not a preset-workout-type picker:
+  // each cell shows what was actually done that date (a weight workout, Hotworx, a run/stretch
+  // sub, or a skip) rather than a pre-assigned type. Tapping a day (today or a past day in this
+  // week) re-targets the quick actions in renderQueueNav at that date so a missed day can be
+  // logged retroactively, with no "missed" gating or forced reschedule flow.
   const g=document.getElementById('day-row');g.innerHTML='';
-  Object.entries(PLAN).forEach(([i,d])=>{
-    const idx=parseInt(i);const b=document.createElement('div');
-    let cls='day-btn';
-    if(idx===selDay)cls+=' active';
-    if(!d.exercises.length)cls+=' rest';
-    if(idx===todayI)cls+=' today';
+  const weekStart=mondayOf(new Date());
+  const today=todayStr();
+  for(let idx=0;idx<7;idx++){
+    const d=new Date(weekStart.getTime()+idx*24*60*60*1000);
+    const dateStr=d.toISOString().split('T')[0];
+    const isFuture=dateStr>today;
+    const wSess=SESSLOG.find(s=>s.date===dateStr);
+    const hwSess=HOTWORX.find(h=>h.date===dateStr);
+    const subSess=SUBLOG.filter(s=>s.date===dateStr);
+    const skipSess=SKIPLOG.find(s=>s.date===dateStr);
+    let label='—',cls='day-btn';
+    if(wSess&&PLAN[wSess.dayIdx]){label=PLAN[wSess.dayIdx].name;cls+=' logged-weight';}
+    else if(hwSess){label='Hotworx';cls+=' logged-hotworx';}
+    else if(subSess.length){label=subSess.map(s=>s.kind==='run'?'Ran':'Stretched').join(' + ');cls+=' logged-sub';}
+    else if(skipSess){label='Skipped';cls+=' logged-skip';}
+    else if(isFuture){cls+=' rest';}
+    const b=document.createElement('div');
+    if(dateStr===targetDate)cls+=' active';
+    if(dateStr===today)cls+=' today';
     b.className=cls;
-    const nextTag=idx===queueIdx?'<span style="display:block;font-size:8px;color:var(--or);margin-top:1px;font-weight:700">NEXT</span>':'';
-    b.innerHTML='<span class="dl">'+DAYS[idx]+'</span><span class="dn">'+d.name+'</span>'+nextTag;
-    b.onclick=()=>{selDay=idx;renderDays();renderWorkout();};
+    b.innerHTML='<span class="dl">'+DAYS[idx]+'</span><span class="dn">'+label+'</span>';
+    if(!isFuture)b.onclick=()=>{targetDate=dateStr;renderDays();renderQueueNav();};
     g.appendChild(b);
-  });
+  }
 }
 
 function getCoreExs(day){
@@ -981,15 +1089,18 @@ function toggleOptional(dayIdx,exId){
 
 function renderWorkout(){
   const area=document.getElementById('workout-area');
-  // If workout was rescheduled from another day, show that plan
-  const effectiveDayIdx = (window._rescheduledWorkout !== undefined && selDay === todayI)
-    ? window._rescheduledWorkout
-    : selDay;
-  const day = PLAN[effectiveDayIdx] || PLAN[selDay];
-  if(day&&day.hotworx){
-    area.innerHTML=cardioCardHtml()+hotworxCardHtml(effectiveDayIdx)+recoveryCardHtml();
+  // activeView drives what shows here — null is the neutral "pick an action" state (default
+  // on load and after every log), 'hotworx' shows the Hotworx card, 'weight' shows PLAN[selDay].
+  if(activeView==='hotworx'){
+    area.innerHTML=cardioCardHtml()+hotworxCardHtml('HW')+recoveryCardHtml();
     return;
   }
+  if(activeView!=='weight'){
+    area.innerHTML='<div class="rest-card"><div class="rest-icon">🎯</div><div class="rest-title">Pick an action above</div><div class="rest-sub">Start your next weight workout, do Hotworx, or log a run/stretch/skip for today.<br><br><em style="font-size:11px;color:var(--tx3)">Tucker is waiting to see which one you pick.</em></div></div>'+recoveryCardHtml();
+    return;
+  }
+  const effectiveDayIdx = selDay;
+  const day = PLAN[effectiveDayIdx] || PLAN[selDay];
   if(!day||!day.exercises.length){
     area.innerHTML='<div class="rest-card"><div class="rest-icon">🌿</div><div class="rest-title">Rest day</div><div class="rest-sub">'+day.tag+'<br><br>Sleep 7–9 hrs · light walk · foam roll.<br><br><em style="font-size:11px;color:var(--tx3)">Tucker is on the couch. Join him.</em></div></div>'+recoveryCardHtml();
     return;
@@ -1038,7 +1149,7 @@ function renderWorkout(){
   '</div>';
 
   // Superset suggestions strip
-  const ssMap = {0:'upperA',1:'lowerA',3:'upperB',4:'lowerB'};
+  const ssMap = {0:'upperA',1:'lowerA',2:'upperB',3:'lowerB'};
   const workoutKey = ssMap[effectiveDayIdx] || '';
   const suggestions = getSuggestedSupersets(workoutKey);
   const unpairedSuggs = suggestions.filter(([a,b]) => !activeSupersets[a] && !activeSupersets[b]);
@@ -1190,7 +1301,6 @@ function renderWorkout(){
   // SESSION NOTES
   html+=`<div class="ex-card"><div class="ex-name" style="margin-bottom:8px">Session notes</div><div class="notes-row"><textarea id="sess-notes" placeholder="Tight shoulder, felt strong, lower back ok today...">${window._sessNotes&&window._sessNotes[selDay]||''}</textarea></div></div>`;
   html+=`<div class="save-row"><button class="save-btn" onclick="saveSession()">Save session</button></div>`;
-  html+=`<button class="skip-workout-btn" onclick="promptSkip()">😔 I didn't train today — push to tomorrow</button>`;
   html+=recoveryCardHtml();
   area.innerHTML=html;
 }
@@ -1215,14 +1325,15 @@ function cardioCardHtml(){
 }
 
 // Hotworx — "I did Hotworx today" with Cycle/Yoga/Stretch checkboxes (any combination).
-// Counts as one of the 6 weekly training days for compliance/queue purposes, same as a lift day.
+// Fully separate from the weight rotation: never advances queueIdx, never counts toward the
+// 4-required weekly weight check — only toward the informational "2 alternate workouts" goal.
+// dayIdx is always passed as the fixed sentinel 'HW' now (Hotworx is no longer a PLAN index).
 function hotworxCardHtml(dayIdx){
-  const today=new Date().toISOString().split('T')[0];
-  const entry=HOTWORX.find(h=>h.date===today&&h.dayIdx===dayIdx)||{cycle:false,yoga:false,stretch:false};
+  const entry=HOTWORX.find(h=>h.date===targetDate&&h.dayIdx===dayIdx)||{cycle:false,yoga:false,stretch:false};
   const logged=entry.cycle||entry.yoga||entry.stretch;
   return `<div class="ex-card core-card">
     <div class="core-card-header">
-      <div><div class="core-card-title">🔥 I did Hotworx today</div><div style="font-size:11px;color:var(--tx2);margin-top:1px">Check off whichever class(es) you did</div></div>
+      <div><div class="core-card-title">🔥 I did Hotworx${targetDate===todayStr()?' today':''}</div><div style="font-size:11px;color:var(--tx2);margin-top:1px">Check off whichever class(es) you did</div></div>
       <span class="core-tag">Hotworx</span>
     </div>
     <div class="core-exercises">
@@ -1230,7 +1341,7 @@ function hotworxCardHtml(dayIdx){
       <div class="core-ex-item"><div><div class="core-ex-name">🧘 Hotworx Yoga</div></div><input type="checkbox" class="core-check" id="hw-yoga" ${entry.yoga?'checked':''}></div>
       <div class="core-ex-item"><div><div class="core-ex-name">🤸 Hotworx Stretch</div></div><input type="checkbox" class="core-check" id="hw-stretch" ${entry.stretch?'checked':''}></div>
     </div>
-    <button class="core-log-btn${logged?' logged':''}" id="hotworx-log-btn" onclick="logHotworx(${dayIdx})">${logged?'✓ Hotworx logged':'Log Hotworx'}</button>
+    <button class="core-log-btn${logged?' logged':''}" id="hotworx-log-btn" onclick="logHotworx('${dayIdx}')">${logged?'✓ Hotworx logged':'Log Hotworx'}</button>
   </div>`;
 }
 function logHotworx(dayIdx){
@@ -1238,20 +1349,13 @@ function logHotworx(dayIdx){
   const yoga=document.getElementById('hw-yoga')?.checked||false;
   const stretch=document.getElementById('hw-stretch')?.checked||false;
   if(!cycle&&!yoga&&!stretch){toast("Check off at least one class first");return;}
-  const today=new Date().toISOString().split('T')[0];
-  HOTWORX=HOTWORX.filter(h=>!(h.date===today&&h.dayIdx===dayIdx));
-  HOTWORX.push({date:today,dayIdx,cycle,yoga,stretch});
+  HOTWORX=HOTWORX.filter(h=>!(h.date===targetDate&&h.dayIdx===dayIdx));
+  HOTWORX.push({date:targetDate,dayIdx,cycle,yoga,stretch});
   if(HOTWORX.length>200)HOTWORX=HOTWORX.slice(-200);
-  // Counts toward weekly compliance exactly like a lift session, and advances the queue the same way.
-  SESSLOG.push({date:today,dayIdx});
-  if(SESSLOG.length>200)SESSLOG=SESSLOG.slice(-200);
-  markDayCompleted(dayIdx);
-  queueIdx=(dayIdx+1)%7;
-  persistQueueIdx();
-  selDay=queueIdx;
   persist();
   const classes=[cycle&&'Cycle',yoga&&'Yoga',stretch&&'Stretch'].filter(Boolean).join(' + ');
-  showTucker('proud','Hotworx done 🔥',classes+' logged. Tucker approves of the cross-training.','Nice work 💪','');
+  showTucker('proud','Hotworx done 🔥',classes+' logged. Tucker approves of the cross-training. Your weight rotation stays right where it was.','Nice work 💪','');
+  activeView=null;
   renderDays();renderQueueNav();renderWorkout();renderProgress();
 }
 
@@ -1377,7 +1481,7 @@ function logCoreSession(){
 }
 
 function saveSession(){
-  const day=PLAN[selDay];const date=new Date().toISOString().split('T')[0];
+  const day=PLAN[selDay];const date=targetDate;
   const activeExercises=getActiveExercises(day,selDay);
   let newPRs=[];
   activeExercises.forEach(ex=>{
@@ -1391,18 +1495,19 @@ function saveSession(){
   });
   const notes=document.getElementById('sess-notes')?.value||'';
   if(!window._sessNotes)window._sessNotes={};window._sessNotes[selDay]=notes;
-  markDayCompleted(selDay);
   delete optionalActive[selDay];
-  // Advance the rotation to whatever comes after the workout just logged — this is what lets
-  // catching up on several missed days "just work": the app always points at the right next
-  // workout regardless of which real weekday it is.
+  // Advance the rotation to whatever weight workout comes after the one just logged — this is
+  // what lets catching up on several missed days "just work": the app always points at the
+  // right next weight workout regardless of which real weekday it is. Only an actual weight
+  // workout advances queueIdx — Hotworx/run/stretch/skip never do (see logHotworx/logSub/logSkip).
   if(day.exercises.length){
     SESSLOG.push({date,dayIdx:selDay});
     if(SESSLOG.length>200)SESSLOG=SESSLOG.slice(-200);
-    queueIdx=(selDay+1)%7;
+    queueIdx=(selDay+1)%4;
     persistQueueIdx();
-    selDay=queueIdx;
   }
+  activeView=null;
+  checkWeeklyCompliance();
   persist();
   if(newPRs.length){
     showTucker('pr','NEW PERSONAL RECORD',''+newPRs.join(' & ')+' — Tucker has never been more proud. Don\'t make it weird. He\'s still a dog.','LETS GO! 🏆','gold');
@@ -1634,7 +1739,12 @@ function renderPlan(){
     </div>
     <div style="font-size:10px;color:var(--tx3);margin-top:6px">Falling behind? Reset the phase clock to catch back up — this only affects rep/weight suggestions, never your logged history.</div>
   </div>`;
-  el.innerHTML=controlsHtml+Object.entries(PLAN).map(([i,d])=>`<div class="plan-card"><div class="plan-head"><div><div class="plan-name">${DAYS[parseInt(i)]} — ${d.name}</div><div class="plan-tag">${d.tag}</div></div>${d.hotworx?'<span class="exc-badge" style="background:var(--aml);color:#633806">hotworx</span>':d.exercises.length?`<span class="exc-badge">${d.exercises.length} ex</span>`:'<span class="rest-badge2">rest</span>'}</div>${d.exercises.length?`<div class="plan-chips">${d.exercises.map(e=>`<span class="pchip">${e.name}${!e.bwOnly?' · '+e.w+(e.db?' per arm':'')+'lb':''}</span>`).join('')}</div>`:''}</div>`).join('');
+  const rotationNote=`<div class="plan-card" style="border-style:dashed">
+    <div style="font-size:11px;color:var(--tx2)">The 4 workouts below are a <strong>rotation</strong>, not fixed weekdays — they repeat in this order (step 1→2→3→4→1…) and advance only when you actually log one. Hotworx is separate and always available any day, independent of this order.</div>
+  </div>`;
+  const rotationCards=Object.entries(PLAN).map(([i,d])=>`<div class="plan-card"><div class="plan-head"><div><div class="plan-name">Step ${parseInt(i)+1} — ${d.name}</div><div class="plan-tag">${d.tag}</div></div><span class="exc-badge">${d.exercises.length} ex</span></div><div class="plan-chips">${d.exercises.map(e=>`<span class="pchip">${e.name}${!e.bwOnly?' · '+e.w+(e.db?' per arm':'')+'lb':''}</span>`).join('')}</div></div>`).join('');
+  const hotworxCard=`<div class="plan-card"><div class="plan-head"><div><div class="plan-name">${HOTWORX_INFO.name}</div><div class="plan-tag">${HOTWORX_INFO.tag}</div></div><span class="exc-badge" style="background:var(--aml);color:#633806">hotworx</span></div><div style="font-size:11px;color:var(--tx2);margin-top:4px">Always available — tap the Hotworx quick action any day. Counts toward your weekly 2-alternate-workout goal, never toward the rotation above.</div></div>`;
+  el.innerHTML=controlsHtml+rotationNote+rotationCards+hotworxCard;
 }
 
 function renderTukTab(){
