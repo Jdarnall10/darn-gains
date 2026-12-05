@@ -76,7 +76,7 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--tx);min-h
 .warmup-badge{font-size:10px;padding:2px 8px;border-radius:var(--pill);background:var(--pu);color:white;font-weight:600}
 .warmup-items{display:flex;flex-direction:column;gap:5px;margin-bottom:10px}
 .warmup-item{display:flex;align-items:center;gap:10px;background:var(--sf);border-radius:var(--rads);padding:8px 10px}
-.warmup-check{width:18px;height:18px;cursor:pointer;accent-color:var(--pu);flex-shrink:0}
+.warmup-check,.recov-check{width:18px;height:18px;cursor:pointer;accent-color:var(--pu);flex-shrink:0}
 .warmup-item-text{flex:1}
 .warmup-item-name{font-size:12px;font-weight:500;color:var(--tx)}
 .warmup-item-detail{font-size:10px;color:var(--tx3);margin-top:1px}
@@ -86,8 +86,8 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--tx);min-h
 /* CARDIO CARD */
 .cardio-top-card{background:var(--bll);border:1px solid var(--bl);border-radius:var(--rad);padding:13px;margin-bottom:10px}
 .cardio-top-title{font-size:13px;font-weight:600;color:var(--bld);margin-bottom:8px}
-.cardio-toggle{display:flex;gap:4px;margin-bottom:8px;background:var(--sf);padding:3px;border-radius:var(--rads)}
-.ct-btn{flex:1;padding:7px 4px;border-radius:6px;border:none;background:transparent;cursor:pointer;font-size:11px;font-weight:500;color:var(--tx2);font-family:'DM Sans',sans-serif;transition:all .15s;-webkit-tap-highlight-color:transparent;text-align:center}
+.cardio-toggle{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px;background:var(--sf);padding:3px;border-radius:var(--rads)}
+.ct-btn{flex:1 1 40%;padding:7px 4px;border-radius:6px;border:none;background:transparent;cursor:pointer;font-size:11px;font-weight:500;color:var(--tx2);font-family:'DM Sans',sans-serif;transition:all .15s;-webkit-tap-highlight-color:transparent;text-align:center}
 .ct-btn.active{background:var(--bl);color:white}
 .cardio-row-inputs{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
 .ci label{display:block;font-size:10px;color:var(--tx2);font-weight:500;margin-bottom:3px}
@@ -774,8 +774,9 @@ let programStartDate=new Date(localStorage.getItem('dg_start')||(()=>{const d=ne
 async function loadData(){
   setSS('loading','connecting...');
   // Always load from local first so app renders immediately
+  let loc={};
   try{
-    const loc=JSON.parse(localStorage.getItem('dg_backup')||'{}');
+    loc=JSON.parse(localStorage.getItem('dg_backup')||'{}');
     if(loc.W){W=loc.W||{};H=loc.H||{};CH=loc.CH||[];MEAS=loc.MEAS||[];PROT=loc.PROT||[];SLEEP=loc.SLEEP||[];WATER=loc.WATER||{};nextWeekIncrease=loc.nextWeekIncrease||{};}
     if(loc.queueIdx!==undefined){queueIdx=loc.queueIdx;if(isNaN(queueIdx)||queueIdx<0||queueIdx>3)queueIdx=0;selDay=queueIdx;}
     SESSLOG=loc.SESSLOG||[];RECOV=loc.RECOV||[];HOTWORX=loc.HOTWORX||[];SUBLOG=loc.SUBLOG||[];SKIPLOG=loc.SKIPLOG||[];
@@ -798,14 +799,29 @@ async function loadData(){
     const rows=await r.json();
     if(rows&&rows.length&&rows[0].data){
       const d=rows[0].data;
-      W=d.W||{};H=d.H||{};CH=d.CH||[];MEAS=d.MEAS||[];PROT=d.PROT||[];
-      SLEEP=d.SLEEP||[];WATER=d.WATER||{};
-      nextWeekIncrease=d.nextWeekIncrease||{};
-      if(d.queueIdx!==undefined){queueIdx=d.queueIdx;if(isNaN(queueIdx)||queueIdx<0||queueIdx>3)queueIdx=0;selDay=queueIdx;}
-      SESSLOG=d.SESSLOG||[];RECOV=d.RECOV||[];HOTWORX=d.HOTWORX||[];SUBLOG=d.SUBLOG||[];SKIPLOG=d.SKIPLOG||[];
-      seedDefaults();applyPendingIncreases();
-      checkWeeklyCompliance();
-      renderAll();setSS('ok','synced');
+      // Guard against a stale/older cloud snapshot clobbering newer local data — this is the
+      // "closed the app and everything got wiped" bug: if the last persist() never finished
+      // reaching Supabase before the tab/app closed (network hiccup, closed mid-save, etc.),
+      // Supabase can hold an OLDER row than what's already sitting correctly in localStorage.
+      // Without this check, that older row would silently overwrite the newer local state the
+      // user already saw rendered. savedAt is a simple ISO timestamp set on every persist();
+      // data saved before this fix has no savedAt, so it's treated as oldest (epoch 0) and the
+      // first sync after upgrading behaves exactly as before.
+      const localSavedAt=loc.savedAt||'1970-01-01T00:00:00.000Z';
+      const remoteSavedAt=d.savedAt||'1970-01-01T00:00:00.000Z';
+      if(remoteSavedAt<localSavedAt){
+        setSS('ok','local (newer than cloud)');
+        persist(); // heal the cloud copy so it catches up to local instead of staying stale
+      }else{
+        W=d.W||{};H=d.H||{};CH=d.CH||[];MEAS=d.MEAS||[];PROT=d.PROT||[];
+        SLEEP=d.SLEEP||[];WATER=d.WATER||{};
+        nextWeekIncrease=d.nextWeekIncrease||{};
+        if(d.queueIdx!==undefined){queueIdx=d.queueIdx;if(isNaN(queueIdx)||queueIdx<0||queueIdx>3)queueIdx=0;selDay=queueIdx;}
+        SESSLOG=d.SESSLOG||[];RECOV=d.RECOV||[];HOTWORX=d.HOTWORX||[];SUBLOG=d.SUBLOG||[];SKIPLOG=d.SKIPLOG||[];
+        seedDefaults();applyPendingIncreases();
+        checkWeeklyCompliance();
+        renderAll();setSS('ok','synced');
+      }
     }
   }catch(e){
     setSS('err','offline — local data shown');
@@ -838,7 +854,10 @@ function applyPendingIncreases(){
 
 async function persist(){
   setSS('saving','saving...');
-  const payload={W,H,CH,MEAS,PROT,SLEEP,WATER,nextWeekIncrease,queueIdx,SESSLOG,RECOV,HOTWORX,SUBLOG,SKIPLOG};
+  // savedAt lets loadData() tell a fresh cloud row from a stale one (see the guard there) —
+  // without it, an older Supabase snapshot that never got overwritten (e.g. the app closed
+  // before a previous persist()'s network request finished) can silently clobber newer local data.
+  const payload={W,H,CH,MEAS,PROT,SLEEP,WATER,nextWeekIncrease,queueIdx,SESSLOG,RECOV,HOTWORX,SUBLOG,SKIPLOG,savedAt:new Date().toISOString()};
   // Always save locally first — instant and never fails
   try{localStorage.setItem('dg_backup',JSON.stringify(payload));}catch(e){}
   // Then push to Supabase with timeout
@@ -856,6 +875,16 @@ async function persist(){
   }catch(e){setSS('err','saved locally');}
 }
 function schedPersist(){clearTimeout(saveTimer);saveTimer=setTimeout(persist,1500);}
+// Closing/backgrounding the app (phone home-button, closing the tab) shouldn't be able to eat
+// whatever edit was mid-debounce — without this, up to 1.5s of edits right before close never
+// even hit localStorage, let alone Supabase. visibilitychange fires reliably on mobile when the
+// app is backgrounded (unlike beforeunload, which iOS/PWA often skips), so flush on both.
+function flushPendingSave(){
+  if(saveTimer){clearTimeout(saveTimer);saveTimer=null;persist();}
+}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')flushPendingSave();});
+window.addEventListener('pagehide',flushPendingSave);
+window.addEventListener('beforeunload',flushPendingSave);
 function setSS(t,l){const d=document.getElementById('sdot'),lb=document.getElementById('slbl');if(!d||!lb)return;d.className='sdot'+(t==='saving'?' saving':t==='err'?' err':'');lb.textContent=l;}
 function gw(id,mode){
   const m=mode||'full';
@@ -1312,7 +1341,8 @@ function cardioCardHtml(){
   const todayCardio=CH.filter(c=>c.date===today);
   const cardioLogged=todayCardio.length>0;
   const selCardioType=window._cardioType||'Run outside';
-  const ctBtns=['Run outside','Treadmill','Bike'].map(t=>`<button class="ct-btn${selCardioType===t?' active':''}" onclick="window._cardioType='${t}';renderWorkout()">${t}</button>`).join('');
+  const cardioTypes=[['Run outside','Run outside'],['Treadmill','Treadmill'],['Bike','Bike'],['Peloton / Indoor Cycle','Peloton']];
+  const ctBtns=cardioTypes.map(([t,label])=>`<button class="ct-btn${selCardioType===t?' active':''}" onclick="window._cardioType='${t}';renderWorkout()">${label}</button>`).join('');
   return `<div class="cardio-top-card">
     <div class="cardio-top-title">🏃 Today's cardio${cardioLogged?' <span style="color:var(--gr);font-size:11px">✓ logged</span>':''}</div>
     <div class="cardio-toggle">${ctBtns}</div>
@@ -1368,11 +1398,11 @@ function recoveryCardHtml(){
     <div class="dc-title">🧖 Recovery</div>
     <div style="display:flex;gap:10px">
       <label style="display:flex;align-items:center;gap:8px;flex:1;padding:9px 10px;background:var(--sf2);border-radius:var(--rads);cursor:pointer">
-        <input type="checkbox" class="warmup-check" ${entry.sauna?'checked':''} onchange="toggleRecovery('sauna',this.checked)">
+        <input type="checkbox" class="recov-check" ${entry.sauna?'checked':''} onchange="toggleRecovery('sauna',this.checked)">
         <span style="font-size:12px;font-weight:500;color:var(--tx)">🧖 Sauna</span>
       </label>
       <label style="display:flex;align-items:center;gap:8px;flex:1;padding:9px 10px;background:var(--sf2);border-radius:var(--rads);cursor:pointer">
-        <input type="checkbox" class="warmup-check" ${entry.cold?'checked':''} onchange="toggleRecovery('cold',this.checked)">
+        <input type="checkbox" class="recov-check" ${entry.cold?'checked':''} onchange="toggleRecovery('cold',this.checked)">
         <span style="font-size:12px;font-weight:500;color:var(--tx)">🥶 Cold plunge</span>
       </label>
     </div>
