@@ -986,11 +986,61 @@ function renderQueueNav(){
     <div style="display:flex;flex-wrap:wrap;gap:6px">
       <button class="peq-btn" onclick="activeView='weight';selDay=queueIdx;renderWorkout()">Start ${wk.name}</button>
       <button class="peq-btn" onclick="activeView='hotworx';renderWorkout()">🔥 Do Hotworx</button>
-      <button class="peq-btn" onclick="logSub('run')">🏃 Ran</button>
-      <button class="peq-btn" onclick="logSub('stretch')">🤸 Stretched</button>
       <button class="peq-btn" onclick="logSkip()">😔 Skip</button>
     </div>
+    ${subChipsHtml()}
   </div>`;
+}
+// Ran / Peloton / Stretched are multi-select — any combination can be logged for the same date
+// (e.g. "ran AND did Peloton"). Tapping a chip opens its own distance/duration mini-form; saving
+// writes its own SUBLOG entry so each activity is tracked independently. A chip already logged
+// for targetDate shows ✓ and reopens pre-filled with its saved values for editing.
+const SUB_TYPES=[{k:'run',icon:'🏃',label:'Ran',hasDist:true,defDist:2.5,defDur:25},{k:'peloton',icon:'🚴',label:'Peloton',hasDist:true,defDist:10,defDur:30},{k:'stretch',icon:'🤸',label:'Stretched',hasDist:false,defDist:0,defDur:15}];
+function subChipsHtml(){
+  if(!window._subOpen)window._subOpen={};
+  let html='<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">';
+  SUB_TYPES.forEach(d=>{
+    const logged=SUBLOG.find(s=>s.date===targetDate&&s.kind===d.k);
+    html+=`<button class="peq-btn${logged?' sel':''}" onclick="toggleSubChip('${d.k}')">${d.icon} ${d.label}${logged?' ✓':''}</button>`;
+  });
+  html+='</div>';
+  SUB_TYPES.forEach(d=>{
+    if(!window._subOpen[d.k])return;
+    const logged=SUBLOG.find(s=>s.date===targetDate&&s.kind===d.k);
+    const saved=(window._subVals&&window._subVals[d.k])||{};
+    const dist=saved.dist!==undefined?saved.dist:(logged&&logged.dist!==undefined?logged.dist:d.defDist);
+    const dur=saved.dur!==undefined?saved.dur:(logged?logged.dur:d.defDur);
+    html+=`<div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;background:var(--sf);border-radius:var(--rads);padding:8px;margin-top:6px">
+      ${d.hasDist?`<div class="ci"><label>Miles</label><input type="number" step="0.1" min="0" value="${dist}" onchange="setSubVal('${d.k}','dist',this.value)"></div>`:''}
+      <div class="ci"><label>Minutes</label><input type="number" min="1" value="${dur}" onchange="setSubVal('${d.k}','dur',this.value)"></div>
+      <button class="peq-btn sel" onclick="saveSub('${d.k}')">${logged?'Update':'Save'} ${d.label}</button>
+    </div>`;
+  });
+  return html;
+}
+function toggleSubChip(kind){
+  if(!window._subOpen)window._subOpen={};
+  window._subOpen[kind]=!window._subOpen[kind];
+  renderQueueNav();
+}
+function setSubVal(kind,field,val){
+  if(!window._subVals)window._subVals={};
+  if(!window._subVals[kind])window._subVals[kind]={};
+  window._subVals[kind][field]=parseFloat(val)||0;
+}
+function saveSub(kind){
+  const def=SUB_TYPES.find(d=>d.k===kind);
+  const vals=(window._subVals&&window._subVals[kind])||{};
+  const dur=vals.dur!==undefined?vals.dur:def.defDur;
+  const entry={date:targetDate,kind,dur};
+  if(def.hasDist)entry.dist=vals.dist!==undefined?vals.dist:def.defDist;
+  SUBLOG=SUBLOG.filter(s=>!(s.date===targetDate&&s.kind===kind));
+  SUBLOG.push(entry);
+  if(SUBLOG.length>300)SUBLOG=SUBLOG.slice(-300);
+  persist();
+  window._subOpen[kind]=false;
+  renderDays();renderQueueNav();
+  showTucker('proud','Logged 🎉',def.label+' logged'+(def.hasDist?' — '+entry.dist+' mi / '+dur+' min':' — '+dur+' min')+'. Counts as an alternate workout. You can stack more than one for the same day.','Nice work 💪','');
 }
 // logSub/logSkip — the fast one-tap quick actions. No view change, no modal: they log
 // straight to targetDate and re-render the week-log row + hub. Running/stretching count
@@ -1083,7 +1133,7 @@ function renderDays(){
     let label='—',cls='day-btn';
     if(wSess&&PLAN[wSess.dayIdx]){label=PLAN[wSess.dayIdx].name;cls+=' logged-weight';}
     else if(hwSess){label='Hotworx';cls+=' logged-hotworx';}
-    else if(subSess.length){label=subSess.map(s=>s.kind==='run'?'Ran':'Stretched').join(' + ');cls+=' logged-sub';}
+    else if(subSess.length){label=subSess.map(s=>s.kind==='run'?'Ran':s.kind==='peloton'?'Peloton':'Stretched').join(' + ');cls+=' logged-sub';}
     else if(skipSess){label='Skipped';cls+=' logged-skip';}
     else if(isFuture){cls+=' rest';}
     const b=document.createElement('div');
